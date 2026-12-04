@@ -19,7 +19,7 @@ from agent_process import run_process
 from agent_citation_audit import citation_supported
 from agent_runtime import (handles, resolve_final, payload_bytes, finalization_budget,
                            snapshot_binary, verify_binary, BinaryChanged, retrieval_progress, skill_context,
-                           scan_recovery_available, tool_capabilities)
+                           scan_recovery_available, tool_capabilities, enforce_recovery)
 
 ROOT = Path(__file__).resolve().parents[1]
 HARNESS_FILES = ('agent_evaluation.py', 'prepare_agent_evaluation.py',
@@ -34,8 +34,10 @@ class ObservedTokenLimit(ValueError):
     """Usage is known, but the completed request crossed an observed stop threshold."""
 
 
-ARMS = ('browse-read', 'metadata-read', 'indexed-context', 'candidate-context', 'metadata-explore', 'indexed-recovery')
+ARMS = ('browse-read', 'metadata-read', 'indexed-context', 'candidate-context', 'metadata-explore', 'indexed-recovery', 'lexical-sync', 'lexical-guided')
 STRATEGIES = {
+    'lexical-guided': 'Allowed: discover, lexical BM25 search, indexed read, discovered-directory browse, and explicitly authorized sync after INDEX_MISSING. Complete empty searches suggest reformulating or navigating; they do not disable search. Missing-index errors and incomplete scans are not complete empty searches. Identical queries and cursors in the same scope are rejected unless a selected bundle was successfully synchronized; query case is preserved because identifier boundaries affect tokenization. Only filter directories disclosed by prior results. On SCAN_LIMIT browse a disclosed root to find narrower directories, or state incomplete coverage. Follow tool_capabilities.recovery.next within configured budgets. Once evidence suffices, answer. Scores are not answer confidence.',
+    'lexical-sync': 'Allowed: discover, lexical BM25 search, indexed read, sync. Search uses partial token matching and does not imply semantic entailment. Read requires a disclosed generation. Sync is authorized only for registered bundles in this isolated test; decide when it is necessary from the Skill and tool responses. No automatic synchronization is performed by the host.',
     'indexed-recovery': 'Allowed: discover, indexed full-text search, indexed read. Start searches with path scanning (omit search_mode). If a disclosed response reports SCAN_LIMIT, repeat the same query, bundles and filters with search_mode="candidate" to use the bounded candidate index. This is an explicit strategy change; do not claim the initial scan was complete. Other errors, including missing indexes, do not authorize fallback. Browse and live reads are forbidden; reads require the disclosed generation.',
     'browse-read': 'Allowed: discover, browse, live read. Search is forbidden.',
     'metadata-read': 'Allowed: discover, live metadata search, live read. Browse is forbidden. Search does not inspect document bodies. An exact query "*" lists metadata candidates within the selected bundles and filters, subject to scan and result budgets. Use it when body-only terms cannot reveal candidates, then read promising unread documents instead of repeating synonyms.',
@@ -57,12 +59,13 @@ Never invent evidence IDs. Stop retrieval when evidence is sufficient.
 When host_budget.final_only is true, return a final answer using existing evidence;
 state unresolved parts and coverage limits explicitly. Do not request another tool.''')
 TOOL = {
-    'operation': 'discover | browse | search | read',
+    'operation': 'discover | browse | search | read | sync, as permitted by tool_capabilities',
+    'bundle': 'sync only: one registered bundle name',
     'reference': 'browse/read only: @bundle/path',
     'query': 'search only: nonempty string',
     'bundles': 'search only: array of registered bundle names',
     'generation': 'indexed read only: generation returned by search',
-    'cursor': 'optional read/browse continuation',
+    'cursor': 'optional indexed search/read or browse continuation',
     'filters': 'search only: dir, type, tag, status, trust, expiry (string values)',
     'search_mode': 'indexed-recovery only: candidate, after a disclosed SCAN_LIMIT for the same search; otherwise omit',
 }
@@ -107,6 +110,8 @@ def positive(value, name, integer=False):
 
 
 def validate_config(config):
+    if config.get('budget_policy', 'functionality-first-v1') not in ('functionality-first-v1', 'evidence-first-v1', 'legacy-v1'):
+        raise ValueError('unknown budget_policy')
     if type(config.get('answer_review', False)) is not bool:
         raise ValueError('answer_review must be boolean')
     if type(config.get('retrieval_guidance', False)) is not bool:
@@ -158,6 +163,7 @@ def prepare(binary, output, protocol):
 
 def plan(args):
     config = read(args.config)
+    config.setdefault('budget_policy', 'functionality-first-v1')
     config.setdefault('citation_mode', 'evidence-id-v1')
     config.setdefault('final_reserve_seconds', 10)
     config.setdefault('retrieval_guidance', False)
@@ -234,12 +240,12 @@ def command(call, arm, packet, task, remaining, trace=()):
     if not isinstance(call, dict):
         raise ValueError('tool must be an object')
     op = call.get('operation')
-    fields = {'discover': set(), 'browse': {'reference', 'cursor'},
+    fields = {'discover': set(), 'sync': {'bundle'}, 'browse': {'reference', 'cursor'},
               'read': {'reference', 'generation', 'cursor'},
-              'search': {'query', 'bundles', 'filters', 'search_mode'}}
+              'search': {'query', 'bundles', 'filters', 'search_mode', 'cursor'}}
     if op not in fields or set(call) - fields[op] - {'operation'}:
         raise ValueError('unsupported operation or fields')
-    indexed = arm in ('indexed-context', 'candidate-context', 'indexed-recovery')
+    indexed = arm in ('indexed-context', 'candidate-context', 'indexed-recovery', 'lexical-sync', 'lexical-guided')
     if 'search_mode' in call and (arm != 'indexed-recovery' or call['search_mode'] != 'candidate'
                                 or not scan_recovery_available(call, trace)):
         raise ValueError('candidate fallback requires indexed-recovery and a disclosed SCAN_LIMIT for the same search')
@@ -247,9 +253,15 @@ def command(call, arm, packet, task, remaining, trace=()):
     bundles = packet['environments'][task['corpus']]['bundles']
     if op == 'discover':
         args = ['context']
+    elif op == 'sync':
+        if arm not in ('lexical-sync', 'lexical-guided') or call.get('bundle') not in bundles:
+            raise ValueError('sync requires lexical-sync or lexical-guided and a registered bundle')
+        if arm == 'lexical-guided':
+            enforce_recovery(call, trace)
+        return ['--format', 'json', 'sync', call['bundle'], '--max-scan', str(limits['max_scan_per_call'])]
     elif op in ('read', 'browse'):
-        if op == 'browse' and arm not in ('browse-read', 'metadata-explore'):
-            raise ValueError('browse is restricted to browse-read and metadata-explore')
+        if op == 'browse' and arm not in ('browse-read', 'metadata-explore', 'lexical-guided'):
+            raise ValueError('browse requires browse-read, metadata-explore or lexical-guided')
         ref = call.get('reference', '')
         if not isinstance(ref, str) or not ref.startswith('@') or ref[1:].split('/')[0] not in bundles or '\\' in ref or '..' in ref.split('/'):
             raise ValueError('reference must address a registered bundle')
@@ -275,6 +287,12 @@ def command(call, arm, packet, task, remaining, trace=()):
         if not isinstance(selected, list) or not selected or not all(isinstance(b, str) and b in bundles for b in selected):
             raise ValueError('search requires registered bundles')
         args = ['context', '--query', query, '--content'] if indexed else ['search', query]
+        if 'cursor' in call:
+            if not indexed or not isinstance(call['cursor'], str) or not call['cursor'] or call['cursor'].startswith('-'):
+                raise ValueError('search cursor requires indexed retrieval and a nonempty token')
+            args += ['--cursor', call['cursor']]
+        if arm in ('lexical-sync', 'lexical-guided'):
+            args += ['--lexical']
         for bundle in selected:
             args += ['--bundle', bundle]
         filters = call.get('filters', {})
@@ -287,9 +305,22 @@ def command(call, arm, packet, task, remaining, trace=()):
         args += ['--as-of', packet['as_of']]
         if arm == 'candidate-context' or call.get('search_mode') == 'candidate':
             args += ['--candidate-budget', str(limits['candidate_rows_per_call'])]
+    if arm == 'lexical-guided':
+        enforce_recovery(call, trace)
     if op in ('browse', 'search'):
         args += ['--max-scan', str(limits['max_scan_per_call'])]
-    args += ['--budget-bytes', str(remaining)]
+    # Content and total disclosed JSON are different budgets. Leave room for
+    # envelope fields and evidence handles rather than rejecting a useful page.
+    overhead = 1024
+    if arm == 'lexical-guided':
+        for event in trace:
+            if event.get('tool', {}).get('operation') == op and event.get('stdout') and event.get('output_bytes'):
+                response = json.loads(event['stdout'])
+                used = response.get('budget', {}).get('content_bytes_used')
+                if isinstance(used, int):
+                    overhead = max(overhead, event['output_bytes'] - used + event.get('host_evidence_bytes', 0))
+    content_budget = min(65536, max(1, remaining - overhead)) if arm == 'lexical-guided' else remaining
+    args += ['--budget-bytes', str(content_budget)]
     return ['--format', 'json', '--max-output-bytes', '1048576', *args]
 
 
@@ -446,9 +477,6 @@ def run(args):
                 if subscription and config['max_model_calls'] - ledger['model_calls'] <= 1:
                     budget['final_only'] = True
                     budget['reasons'].append('global_model_calls')
-                if result.get('force_final_reason'):
-                    budget['final_only'] = True
-                    budget['reasons'].append(result['force_final_reason'])
                 capabilities = tool_capabilities(row['arm'], result['trace'])
                 request_messages = messages + [{'role': 'system', 'content': {'host_budget': budget,
                     'tool_capabilities': capabilities,
@@ -525,9 +553,9 @@ def run(args):
                         'elapsed_seconds': result['model_trace'][-1]['elapsed_seconds']}
                     result['tokens'] += sum(counts)
                     ledger['tokens'] += sum(counts)
-                    if subscription and (sum(counts) > remaining_tokens or usage['output_tokens'] > request['max_output_tokens']):
+                    if subscription and sum(counts) > remaining_tokens:
                         raise ObservedTokenLimit('completed request exceeded an observed token threshold')
-                    if (not subscription and cost > reserve) or sum(counts) > remaining_tokens or usage['output_tokens'] > request['max_output_tokens']:
+                    if (not subscription and (cost > reserve or usage['output_tokens'] > request['max_output_tokens'])) or sum(counts) > remaining_tokens:
                         raise ValueError('adapter violated its cost/token contract')
                 except ObservedTokenLimit:
                     result['status'] = 'run_budget_exhausted'
@@ -607,8 +635,7 @@ def run(args):
                 count = len(cli.stdout) + len(cli.stderr)
                 event['output_bytes'] = count
                 if count > remaining:
-                    result['force_final_reason'] = 'disclosure_limit'
-                    messages.append({'role': 'tool', 'content': {'rejected': 'Tool output exceeded disclosure budget; finalize using prior evidence.'}})
+                    messages.append({'role': 'tool', 'content': {'rejected': 'Response exceeds remaining disclosure budget. No evidence was disclosed or charged. Retry with measured overhead reserved, or read a smaller relevant page; total limits still apply.'}})
                     continue
                 response = json.loads(event['stdout'])
                 event['budget'] = response.get('budget', {})
@@ -619,8 +646,7 @@ def run(args):
                 handle_bytes = len(json.dumps({'evidence_handles': new_handles}, ensure_ascii=False).encode('utf-8')) if config.get('citation_mode') == 'evidence-id-v1' else 0
                 event['host_evidence_bytes'] = handle_bytes
                 if count + handle_bytes > remaining:
-                    result['force_final_reason'] = 'disclosure_limit'
-                    messages.append({'role': 'tool', 'content': {'rejected': 'Evidence and handle metadata exceed disclosure budget; finalize using prior evidence.'}})
+                    messages.append({'role': 'tool', 'content': {'rejected': 'Evidence handles exceed remaining disclosure budget. Retry with measured overhead reserved or select a smaller relevant page; total limits still apply.'}})
                     continue
                 count += handle_bytes
                 event['disclosed'] = True

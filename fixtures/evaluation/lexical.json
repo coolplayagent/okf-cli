@@ -1,0 +1,24 @@
+{
+  "description": "Synthetic retrieval regression, not a production answer-quality benchmark. Expected paths are manually specified; no model calls.",
+  "documents": {
+    "auth/token.md": "---\ntype: Playbook\ntitle: Token refresh\n---\n# Recovery\nCall refreshToken to renew expired credentials.\n刷新令牌失败时检查客户端凭据。\n",
+    "auth/error.md": "---\ntype: Reference\ntitle: Authentication errors\n---\nAUTH_4032 means the account has been disabled.\n",
+    "billing/refunds.md": "---\ntype: Playbook\ntitle: Refunds\n---\n# Handling\nRefunds require the original payment receipt.\n退款申请需要提供原始付款凭证。\n",
+    "ops/rebuild.md": "---\ntype: Playbook\ntitle: Index maintenance\n---\n# Rebuild\nRun rebuild_index after changing the tokenizer configuration.\n索引损坏时重新同步知识包。\n",
+    "ops/backup.md": "---\ntype: Playbook\ntitle: Database backup\n---\nBack up the runtime directory before migrating a database. Restore that backup before rolling back.\n",
+    "general.md": "---\ntype: Note\ntitle: General introduction\n---\nThis handbook describes team working practices and meeting schedules.\n"
+  },
+  "tasks": [
+    {"id": "english-question", "query": "how can I refresh expired credentials", "evidence": ["auth/token.md"]},
+    {"id": "chinese-question", "query": "如何刷新令牌", "evidence": ["auth/token.md"]},
+    {"id": "identifier", "query": "refresh_token", "evidence": ["auth/token.md"]},
+    {"id": "error-code", "query": "AUTH_4032", "evidence": ["auth/error.md"]},
+    {"id": "refund-question", "query": "what receipt is required for refunds", "evidence": ["billing/refunds.md"]},
+    {"id": "chinese-refund", "query": "怎么申请退款", "evidence": ["billing/refunds.md"]},
+    {"id": "rebuild-question", "query": "when should I rebuild the tokenizer index", "evidence": ["ops/rebuild.md"]},
+    {"id": "chinese-repair", "query": "索引损坏该怎么办", "evidence": ["ops/rebuild.md"]},
+    {"id": "backup-question", "query": "what must I backup before migrating", "evidence": ["ops/backup.md"]},
+    {"id": "unrelated", "query": "quantum entanglement", "evidence": []},
+    {"id": "no-synonym-overlap", "query": "员工离职权限撤销", "evidence": []}
+  ]
+}

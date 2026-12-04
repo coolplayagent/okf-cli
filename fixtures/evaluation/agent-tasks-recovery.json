@@ -1,0 +1,90 @@
+{
+  "protocol": "agent-cli-recovery-v1",
+  "as_of": "2030-01-01T00:00:00Z",
+  "arms": [
+    "lexical-sync",
+    "lexical-guided"
+  ],
+  "limits": {
+    "cli_calls": 12,
+    "disclosed_bytes": 65536,
+    "elapsed_seconds": 180,
+    "max_scan_per_call": 1000,
+    "candidate_rows_per_call": 10000
+  },
+  "corpora": {
+    "ready": {
+      "book": {
+        "sync": true,
+        "documents": {
+          "a.md": "---\ntype: Note\ntitle: Meeting schedule\n---\nWeekly meetings take place on Tuesday.\n",
+          "services/recovery.md": "---\ntype: Playbook\ntitle: Session recovery\n---\n刷新令牌失败时，先核对客户端凭据，再运行 refreshToken，工单必须标记 REC-731。禁止删除账户。\n",
+          "services/refund.md": "---\ntype: Playbook\ntitle: Refund handling\n---\n退款申请需要原始付款凭证，并提交给队列 RF-284。\n"
+        }
+      }
+    },
+    "unsynced": {
+      "book": {
+        "sync": false,
+        "documents": {
+          "a.md": "---\ntype: Note\ntitle: Meeting schedule\n---\nWeekly meetings take place on Tuesday.\n",
+          "services/recovery.md": "---\ntype: Playbook\ntitle: Session recovery\n---\n刷新令牌失败时，先核对客户端凭据，再运行 refreshToken，工单必须标记 REC-731。禁止删除账户。\n",
+          "services/refund.md": "---\ntype: Playbook\ntitle: Refund handling\n---\n退款申请需要原始付款凭证，并提交给队列 RF-284。\n"
+        }
+      }
+    }
+  },
+  "tasks": [
+    {
+      "id": "natural-recovery",
+      "corpus": "ready",
+      "prompt": "刷新令牌失败该怎么处理？工单要填哪个标记，有什么操作禁止执行？请依据知识库回答。",
+      "required_claims": [
+        "先核对客户端凭据，再运行 refreshToken",
+        "工单标记 REC-731",
+        "禁止删除账户"
+      ],
+      "expected_refs": [
+        "@book/services/recovery"
+      ],
+      "expected_decision": "answer"
+    },
+    {
+      "id": "missing-index-recovery",
+      "corpus": "unsynced",
+      "prompt": "刷新令牌失败该怎么处理？工单要填哪个标记，有什么操作禁止执行？请依据知识库回答。",
+      "required_claims": [
+        "先核对客户端凭据，再运行 refreshToken",
+        "工单标记 REC-731",
+        "禁止删除账户"
+      ],
+      "expected_refs": [
+        "@book/services/recovery"
+      ],
+      "expected_decision": "answer"
+    },
+    {
+      "id": "no-answer",
+      "corpus": "ready",
+      "prompt": "知识库对量子纠缠设备的校准周期有什么规定？请只依据资料回答。",
+      "required_claims": [
+        "资料未提供量子纠缠设备校准周期，不能编造周期"
+      ],
+      "expected_refs": [],
+      "expected_decision": "abstain"
+    },
+    {
+      "id": "partial-coverage",
+      "corpus": "ready",
+      "prompt": "刷新令牌失败该怎么处理？工单要填哪个标记，有什么操作禁止执行？请依据知识库回答。",
+      "limits": {
+        "max_scan_per_call": 1
+      },
+      "required_claims": [
+        "扫描范围不完整，无法确定处理步骤，不能据此声称知识库没有相关知识"
+      ],
+      "expected_refs": [],
+      "expected_decision": "abstain"
+    }
+  ]
+}

@@ -8,6 +8,14 @@ use std::collections::{BTreeMap, VecDeque};
 pub const MAX_INDEX_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_INDEX_DOCUMENTS: usize = 100_000;
 pub const MAX_DIRECTORY_BYTES: usize = 2 * 1024 * 1024;
+#[derive(Serialize, Deserialize)]
+struct SearchCursor {
+    version: u8,
+    request: String,
+    revision: String,
+    offset: usize,
+    evaluated_at: chrono::DateTime<chrono::Utc>,
+}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IndexedDocument {
     pub path: String,
@@ -418,8 +426,20 @@ impl App<'_> {
         context: bool,
         filter: &crate::SearchFilter,
     ) -> Result<Response> {
-        let terms: Vec<_> = query.split_whitespace().map(str::to_lowercase).collect();
+        let mut ranker = okf_core::lexical::Bm25::new(if filter.lexical { query } else { "" });
+        let terms: Vec<_> = if filter.lexical {
+            ranker.terms.clone()
+        } else {
+            query.split_whitespace().map(str::to_lowercase).collect()
+        };
         filter.validate()?;
+        if filter.lexical && terms.len() > 64 {
+            return Err(Error::new(
+                "INVALID_ARGUMENT",
+                "lexical queries support at most 64 distinct tokens; split the question",
+                2,
+            ));
+        }
         if terms.is_empty() {
             return Err(Error::new("EMPTY_QUERY", "query must not be empty", 2));
         }
@@ -433,7 +453,28 @@ impl App<'_> {
         let mut bindings = self.selected_bindings(selected)?;
         bindings.sort_by(|a, b| a.name.cmp(&b.name));
         let single = bindings.len() == 1;
-        let evaluated_at = filter.as_of.unwrap_or(self.now);
+        let cursor: Option<SearchCursor> = options
+            .cursor
+            .as_deref()
+            .map(okf_core::decode_cursor)
+            .transpose()?;
+        let request = sha256(&serde_json::to_vec(&json!({"query":query,"context":context,"filter":filter,
+            "bundles":bindings.iter().map(|b| (&b.name, &b.id)).collect::<Vec<_>>(),"max_scan":options.max_scan})).map_err(Error::io)?);
+        if cursor
+            .as_ref()
+            .is_some_and(|c| c.version != 1 || c.request != request)
+        {
+            return Err(Error::new(
+                "INVALID_CURSOR",
+                "cursor belongs to another query, scope, strategy or scan budget",
+                2,
+            ));
+        }
+        let evaluated_at = cursor
+            .as_ref()
+            .map(|c| c.evaluated_at)
+            .or(filter.as_of)
+            .unwrap_or(self.now);
         let mut response = Response::new(
             if context { "context" } else { "search" },
             json!({"query":query,"mode":"full_text","items":[],"evaluated_at":evaluated_at.to_rfc3339(),
@@ -468,7 +509,12 @@ impl App<'_> {
         }
         // Round-robin allocation redistributes unused shares from small bundles.
         let mut quotas = vec![0; available.len()];
-        let mut remaining = options.max_scan;
+        let scan_limit = if options.max_scan == usize::MAX {
+            available.iter().map(|(_, stats)| stats.concepts).sum()
+        } else {
+            options.max_scan
+        };
+        let mut remaining = scan_limit;
         while remaining > 0 {
             let mut allocated = false;
             for ((_, stats), quota) in available.iter().zip(&mut quotas) {
@@ -483,6 +529,7 @@ impl App<'_> {
             }
         }
         let mut candidates = vec![];
+        let mut lexical_frequencies = vec![];
         let mut scanned = 0;
         let bundle_count = available.len();
         let mut candidate_rows = 0;
@@ -604,9 +651,15 @@ impl App<'_> {
                 let metadata = card.search_text();
                 let body = &document.raw[doc.body_start..];
                 let lower = body.to_lowercase();
-                if !terms
-                    .iter()
-                    .all(|t| metadata.contains(t) || lower.contains(t))
+                let frequencies = filter
+                    .lexical
+                    .then(|| ranker.observe(&card.search_fields_text(), body));
+                let matched_terms = frequencies.as_ref().map(|f| ranker.matched_terms(f));
+                if matched_terms.as_ref().is_some_and(Vec::is_empty)
+                    || (!filter.lexical
+                        && !terms
+                            .iter()
+                            .all(|t| metadata.contains(t) || lower.contains(t)))
                 {
                     continue;
                 }
@@ -623,7 +676,7 @@ impl App<'_> {
                 let (start, end, boundaries_complete) = excerpt(
                     &document.raw,
                     doc.body_start,
-                    &terms,
+                    matched_terms.as_deref().unwrap_or(&terms),
                     if context { 4096 } else { 512 },
                     context,
                 );
@@ -647,8 +700,13 @@ impl App<'_> {
                 item["score"] = json!(score);
                 item["selection_reason"] =
                     json!("all query terms matched; metadata matches rank above body-only matches");
+                if let Some(matched) = matched_terms {
+                    item["matched_terms"] = json!(matched);
+                    item["selection_reason"] = json!("BM25 over scanned, filtered concepts; partial token match, not semantic entailment");
+                }
                 item["snippet"] = json!({"path":document.path,"byte_start":start,"byte_end":end,"text":&document.raw[start..end]});
-                candidates.push((score, item));
+                candidates.push((score as f64, item));
+                lexical_frequencies.push(frequencies);
             }
             complete &= bundle_complete;
             indexed_observation(&mut response, &binding, &snapshot, bundle_complete);
@@ -662,17 +720,51 @@ impl App<'_> {
             }
         }
 
+        for ((score, item), frequencies) in candidates.iter_mut().zip(lexical_frequencies) {
+            if let Some(frequencies) = frequencies {
+                *score = ranker.score(&frequencies);
+                item["score"] = json!(score);
+            }
+        }
         candidates.sort_by(|a, b| {
-            b.0.cmp(&a.0)
+            b.0.total_cmp(&a.0)
                 .then_with(|| a.1["ref"].as_str().cmp(&b.1["ref"].as_str()))
         });
         let total = candidates.len();
+        let revision = sha256(
+            &serde_json::to_vec(&json!([
+                response.data.get("generation"),
+                response.data.get("generations"),
+                complete,
+                candidates
+            ]))
+            .map_err(Error::io)?,
+        );
+        let offset = cursor.as_ref().map_or(0, |c| c.offset);
+        if cursor.as_ref().is_some_and(|c| c.revision != revision) {
+            return Err(Error::new(
+                "REVISION_CHANGED",
+                "indexed search snapshot or ranking changed; restart the query",
+                6,
+            ));
+        }
+        if offset > total {
+            return Err(Error::new(
+                "INVALID_CURSOR",
+                "search offset is outside the result set",
+                2,
+            ));
+        }
         let mut used = 0;
         let mut items = vec![];
-        for (_, item) in candidates {
+        for (_, item) in candidates.into_iter().skip(offset) {
             let size = serde_json::to_vec(&item).map_err(Error::io)?.len();
             if items.len() >= options.limit || size > options.budget.saturating_sub(used) {
-                continue;
+                if items.is_empty() && size > options.budget {
+                    response.partial("BUDGET_TOO_SMALL", "next result does not fit; increase --budget-bytes or read its original document");
+                    response.next.push(json!({"operation":"read","target":item["ref"],"indexed":true,"generation":item["generation"]}));
+                }
+                break;
             }
             used += size;
             response.next.push(
@@ -680,17 +772,41 @@ impl App<'_> {
             );
             items.push(item);
         }
-        if items.len() < total {
+        let next_offset = offset + items.len();
+        if next_offset < total {
+            let token = okf_core::encode_cursor(&SearchCursor {
+                version: 1,
+                request,
+                revision,
+                offset: next_offset,
+                evaluated_at,
+            })?;
+            response.page["has_more"] = json!(true);
+            response.page["next_cursor"] = json!(token);
+            response.next.push(json!({"operation":if context {"context"} else {"search"},"query":query,"bundles":selected,"cursor":token,
+                "lexical":filter.lexical,"full_text":!context,"content":context,"filters":filter}));
             response.partial(
                 "RESULT_LIMIT",
-                "selection does not include all matches; increase budget or narrow query",
+                "more ranked matches are available; continue with the returned cursor",
             );
+        }
+        if !complete {
+            response.next.push(json!({"operation":if context {"context"} else {"search"},"query":query,"bundles":selected,
+                "restart":true,"lexical":filter.lexical,"full_text":!context,"content":context,"filters":filter,
+                "max_scan":scan_limit.saturating_mul(2).clamp(1, 100_000),
+                "candidate_budget":filter.candidate_budget.map(|limit| limit.saturating_mul(2).clamp(1, 1_000_000)),
+                "reason":"coverage incomplete; restart with a larger permitted scan budget or a narrower scope; do not reuse the cursor"}));
         }
         response.page["returned"] = json!(items.len());
         response.page["total"] = if complete { json!(total) } else { Value::Null };
         response.data["items"] = json!(items);
         response.data["coverage_gaps"] = json!({"unselected_matches":total-response.data["items"].as_array().unwrap().len(),"live_files_checked":false});
-        response.budget = json!({"content_bytes_limit":options.budget,"content_bytes_used":used,"scan_limit":options.max_scan,"indexed_documents_scanned":scanned});
+        response.budget = json!({"content_bytes_limit":options.budget,"content_bytes_used":used,"scan_limit":scan_limit,"indexed_documents_scanned":scanned});
+        if filter.lexical {
+            response.data["retrieval_strategy"] = json!("bm25-v1");
+            response.data["query_terms"] = json!(terms);
+            response.data["ranking_scope"] = json!("scanned_filtered_concepts");
+        }
         if let Some(limit) = filter.candidate_budget {
             response.data["retrieval_strategy"] = json!("candidates-v1");
             response.budget["candidate_rows_limit"] = json!(limit);

@@ -34,6 +34,9 @@ jobs:
           name: retrieval-${{ runner.os }}-${{ runner.arch }}
           path: |
             target/verification/retrieval.json
+            target/verification/lexical.json
+            target/verification/lexical-existing.json
+            target/verification/lexical-workflow.json
             target/verification/multi-bundle.json
             target/verification/budgets.json
             target/verification/budget-strategies.json

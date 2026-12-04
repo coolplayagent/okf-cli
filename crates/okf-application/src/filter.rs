@@ -2,8 +2,9 @@ use chrono::{DateTime, Utc};
 use serde_json::Value;
 
 /// Directory selection and exact metadata filters; OR within a field, AND across fields.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, serde::Serialize)]
 pub struct SearchFilter {
+    pub lexical: bool,
     pub candidate_budget: Option<usize>,
     pub directory: Option<String>,
     pub types: Vec<String>,
@@ -15,6 +16,13 @@ pub struct SearchFilter {
 }
 impl SearchFilter {
     pub fn validate(&self) -> okf_core::Result<()> {
+        if self.lexical && self.candidate_budget.is_some() {
+            return Err(okf_core::Error::new(
+                "INVALID_ARGUMENT",
+                "lexical ranking cannot use the all-terms candidate index; omit --candidate-budget",
+                2,
+            ));
+        }
         if self
             .candidate_budget
             .is_some_and(|n| n > crate::MAX_POSTINGS)

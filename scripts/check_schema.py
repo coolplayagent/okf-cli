@@ -40,6 +40,8 @@ with tempfile.TemporaryDirectory(prefix='okf-schema-') as temporary:
         (7, ['search', 'note', '--bundle', 'book', '--max-scan', '1'], []),
         (3, ['search', 'note', '--bundle', 'missing']),
         (0, ['search', 'Hello', '--bundle', 'book', '--full-text'], ['note']),
+        (0, ['search', 'Hello extra-query-word', '--bundle', 'book', '--lexical'], ['note']),
+        (0, ['context', '--query', 'Hello extra-query-word', '--bundle', 'book', '--lexical'], ['note']),
         (0, ['context', '--query', 'Hello', '--bundle', 'book', '--content'], ['note']),
         (0, ['search', 'no-match', '--bundle', 'book', '--full-text'], []),
         (0, ['context', '--query', 'no-match', '--bundle', 'book', '--content'], []),

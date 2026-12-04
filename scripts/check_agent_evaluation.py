@@ -16,7 +16,9 @@ def fake_adapter():
     assert 'required_claims' not in json.dumps(request)
     assert 'grading.json' not in json.dumps(request)
     previous = [m for m in request['messages'] if m['role'] == 'tool']
-    if request.get('final_only') and (not previous or 'response' not in previous[-1]['content']):
+    if previous and 'rejected' in previous[-1]['content'] and len(previous) == 1 and not request.get('final_only'):
+        action = {'tool': {'operation': 'search', 'query': 'token', 'bundles': ['book']}}
+    elif (previous and 'rejected' in previous[-1]['content']) or (request.get('final_only') and (not previous or 'response' not in previous[-1]['content'])):
         action = {'final': {'answer': 'Insufficient disclosed evidence; requested facts remain unknown.', 'citations': []}}
     elif not previous or ('--budget-adapter' in sys.argv and (not request.get('final_only') or '--ignore-final' in sys.argv)):
         action = {'tool': {'operation': 'search', 'query': 'checkout', 'bundles': ['book']}}
@@ -180,7 +182,8 @@ def integration(binary):
             assert result['citation_mode'] == 'evidence-id-v1'
             assert 'evidence_id' in result['submitted_final']['citations'][0]
             assert result['usage_breakdown']['input_tokens'] == 200
-            assert result['model_trace'][-1]['host_budget']['final_only']
+            assert not result['model_trace'][-1]['host_budget']['final_only'], 'small observed token usage must not be replaced by raw byte counts'
+            assert result['model_trace'][-1]['host_budget']['forecast_policy'] == 'functionality-first-v1'
             request = agent.read(path.parent / 'request-00.json')
             assert set(request['messages'][0]['content']['skill']) == {'SKILL.md'}
         config['skill_context'] = 'full'
@@ -353,7 +356,8 @@ def integration(binary):
         attempted = [agent.read(p) for p in (args.output / 'runs').glob('*/result.json') if agent.read(p)['trace']]
         assert len(attempted) == 6 and all(r['status'] == 'answered' for r in attempted)
         assert all(not r['final']['citations'] for r in attempted)
-        assert all(r['model_trace'][-1]['host_budget']['final_only'] for r in attempted)
+        assert all(not r['model_trace'][-1]['host_budget']['final_only'] for r in attempted)
+        assert all(len(r['trace']) == 2 for r in attempted), 'oversized responses must permit another retrieval attempt'
         assert not attempted[0]['trace'][0]['disclosed']
         assert attempted[0]['disclosed_bytes'] == 0 and not attempted[0]['disclosed_evidence']
         agent.archive(argparse.Namespace(plan=directory, output=root / 'audit.zip'))
@@ -365,7 +369,8 @@ def integration(binary):
             assert not any('content.sqlite' in name for name in archive.namelist())
         protocol['limits']['disclosed_bytes'] = 65536
         agent.write(root / 'protocol.json', protocol)
-        config.update(billing_mode='subscription', token_limit_mode='observed',
+        # Fake output is 20 tokens: subscription output hints must not reject it.
+        config.update(billing_mode='subscription', token_limit_mode='observed', request_output_token_limit=1,
                       total_cost_limit=None, request_cost_limit=None, total_token_limit=10000,
                       max_model_calls=30, execution_shards=3, continue_after_timeout=True)
         agent.write(root / 'config.json', config)
@@ -412,7 +417,7 @@ def integration(binary):
         assert ledger['tokens'] == 720 and ledger['usage_complete'] and not ledger['halted']
         assert all(agent.read(p)['status'] == 'run_budget_exhausted' for p in (args.output / 'runs').glob('*/result.json'))
         # A tool-hungry model must get a final-only opportunity before spending the reserve.
-        config.update(run_token_limit=100000, request_output_token_limit=1000,
+        config.update(run_token_limit=100000, request_output_token_limit=1000, budget_policy='evidence-first-v1',
                       total_token_limit=1000000, max_model_calls=100,
                       repeats=1, evaluation_kind='smoke', answer_review=True)
         config['adapter'][-1] = '--budget-adapter'
