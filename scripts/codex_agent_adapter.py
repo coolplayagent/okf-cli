@@ -49,12 +49,23 @@ def response_schema(request):
     schemas = copy.deepcopy(TOOL_SCHEMAS)
     capabilities = request.get('tool_capabilities')
     if capabilities is not None:
+        if 'sync' in capabilities['operations']:
+            schemas.append(obj({'operation': {'type': 'string', 'enum': ['sync']}, 'bundle': STRING}))
         schemas = [s for s in schemas if s['properties']['operation']['enum'][0] in capabilities['operations']]
         for schema in schemas:
             properties = schema['properties']
             if properties['operation']['enum'][0] == 'search':
                 properties.pop('search_mode')
                 schema['required'].remove('search_mode')
+                if capabilities.get('indexed_reads'):
+                    properties['cursor'] = NULLABLE_STRING
+                    schema['required'].append('cursor')
+                if 'recovery' in capabilities:
+                    dirs = sorted({r.split('/', 1)[1] for r in capabilities['recovery']['directories']})
+                    properties['filters']['anyOf'][0]['properties']['dir'] = {
+                        'type': ['string', 'null'], 'enum': dirs + [None]}
+            if properties['operation']['enum'][0] == 'sync' and 'recovery' in capabilities:
+                properties['bundle'] = {'type': 'string', 'enum': capabilities['recovery']['sync_bundles']}
             if properties['operation']['enum'][0] == 'read':
                 if capabilities['indexed_reads']:
                     properties['generation'] = STRING
@@ -89,6 +100,7 @@ def validate_catalog(path, model):
 def parse_events(stdout):
     events = [json.loads(line) for line in stdout.splitlines() if line.strip()]
     messages, usage = [], None
+    pending_reconnect = False
     for event in events:
         if event['type'] in ('item.started', 'item.updated', 'item.completed'):
             item = event['item']
@@ -96,11 +108,14 @@ def parse_events(stdout):
                 raise ValueError(f'native tool event invalidates isolation: {item["type"]}')
             if event['type'] == 'item.completed' and item['type'] == 'agent_message':
                 messages.append(item['text'])
-        if event['type'] in ('error', 'turn.failed'):
+        if event['type'] == 'error' and event.get('message', '').startswith('Reconnecting...'):
+            pending_reconnect = True
+        elif event['type'] in ('error', 'turn.failed'):
             raise ValueError(f'Codex failed: {event}')
         if event['type'] == 'turn.completed':
             usage = event['usage']
-    if not messages or usage is None:
+            pending_reconnect = False
+    if not messages or usage is None or pending_reconnect:
         raise ValueError('missing final message or token usage')
     final = json.loads(messages[-1])
     action = final['action']

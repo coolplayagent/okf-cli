@@ -458,10 +458,10 @@ impl App<'_> {
         filter: &crate::SearchFilter,
     ) -> Result<Response> {
         filter.validate()?;
-        if filter.candidate_budget.is_some() {
+        if filter.candidate_budget.is_some() || filter.lexical {
             return Err(Error::new(
                 "INVALID_ARGUMENT",
-                "--candidate-budget requires an indexed query",
+                "--candidate-budget and --lexical require an indexed query",
                 2,
             ));
         }

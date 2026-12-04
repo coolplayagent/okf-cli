@@ -85,6 +85,8 @@ enum Command {
         /// Select original body excerpts from synchronized indexes (requires --bundle).
         #[arg(long, requires = "query", requires = "bundles")]
         content: bool,
+        #[arg(long, requires = "query")]
+        cursor: Option<String>,
         #[command(flatten)]
         page: ContextArgs,
         #[command(flatten)]
@@ -117,6 +119,8 @@ enum Command {
         bundles: Vec<String>,
         #[arg(long, requires = "bundles")]
         full_text: bool,
+        #[arg(long)]
+        cursor: Option<String>,
         #[command(flatten)]
         page: SearchArgs,
         #[command(flatten)]
@@ -260,6 +264,9 @@ enum IndexCommand {
 
 #[derive(Args, Default)]
 struct FilterArgs {
+    /// Rank indexed bodies with BM25 and partial token matching (requires --bundle).
+    #[arg(long, requires = "bundles", conflicts_with = "candidate_budget")]
+    lexical: bool,
     /// Opt in to indexed candidates with a shared row budget (0..1000000).
     #[arg(long, value_parser = clap::value_parser!(u32).range(0..=1000000))]
     candidate_budget: Option<u32>,
@@ -288,6 +295,7 @@ struct FilterArgs {
 impl FilterArgs {
     fn value(&self) -> okf_application::SearchFilter {
         okf_application::SearchFilter {
+            lexical: self.lexical,
             candidate_budget: self.candidate_budget.map(|v| v as usize),
             directory: self.directory.clone(),
             types: self.types.clone(),
@@ -300,6 +308,7 @@ impl FilterArgs {
     }
     fn is_empty(&self) -> bool {
         self.directory.is_none()
+            && !self.lexical
             && self.candidate_budget.is_none()
             && self.types.is_empty()
             && self.tags.is_empty()
@@ -358,8 +367,8 @@ struct WorkArgs {
 #[derive(Args)]
 struct ScanArgs {
     /// Maximum directory opens and iterator steps, including ignored entries.
-    #[arg(long, default_value_t = 100, value_parser = parse_scan)]
-    max_scan: usize,
+    #[arg(long, value_parser = parse_scan)]
+    max_scan: Option<usize>,
     #[command(flatten)]
     work: WorkArgs,
 }
@@ -377,7 +386,7 @@ struct ContextArgs {
 impl ContextArgs {
     fn options(&self) -> ReadOptions {
         self.results
-            .options(24 * 1024, self.max_scan.unwrap_or(100), None)
+            .options(24 * 1024, self.max_scan.unwrap_or(100_000), None)
     }
 }
 
@@ -390,7 +399,8 @@ struct SearchArgs {
 }
 impl SearchArgs {
     fn options(&self) -> ReadOptions {
-        self.results.options(16 * 1024, self.scan.max_scan, None)
+        self.results
+            .options(16 * 1024, self.scan.max_scan.unwrap_or(100_000), None)
     }
 }
 
@@ -403,9 +413,11 @@ struct BrowseArgs {
 }
 impl BrowseArgs {
     fn options(&self) -> ReadOptions {
-        self.search
-            .results
-            .options(16 * 1024, self.search.scan.max_scan, self.cursor.clone())
+        self.search.results.options(
+            16 * 1024,
+            self.search.scan.max_scan.unwrap_or(100_000),
+            self.cursor.clone(),
+        )
     }
 }
 
@@ -621,6 +633,14 @@ fn run(cli: &Cli, control: &RequestControl) -> Result<Response> {
                 ..
             }
             | Command::Context { content: true, .. }
+            | Command::Search {
+                filters: FilterArgs { lexical: true, .. },
+                ..
+            }
+            | Command::Context {
+                filters: FilterArgs { lexical: true, .. },
+                ..
+            }
     );
     let cache_result = if index_operation {
         None
@@ -921,17 +941,35 @@ fn run(cli: &Cli, control: &RequestControl) -> Result<Response> {
             query,
             page,
             content,
+            cursor,
             filters,
         } => {
-            if *content {
+            if filters.lexical && query.is_none() {
+                return Err(Error::new(
+                    "INVALID_ARGUMENT",
+                    "--lexical requires --query",
+                    2,
+                ));
+            }
+            if *content || filters.lexical {
+                let mut options = page.options();
+                options.max_scan = page.max_scan.unwrap_or(usize::MAX);
+                options.cursor = cursor.clone();
                 return app.indexed_search_bundles_filtered(
                     query.as_deref().unwrap_or(""),
                     bundles,
-                    &page.options(),
+                    &options,
                     &SqliteIndex::open(&home.join("content.sqlite"))?,
                     true,
                     &filters.value(),
                 );
+            }
+            if cursor.is_some() {
+                return Err(Error::new(
+                    "INVALID_ARGUMENT",
+                    "search cursors require --content or --lexical",
+                    2,
+                ));
             }
             if let Some(query) = query {
                 let mut response =
@@ -1000,18 +1038,29 @@ fn run(cli: &Cli, control: &RequestControl) -> Result<Response> {
             bundles,
             page,
             full_text,
+            cursor,
             filters,
         } => {
-            if *full_text {
+            if *full_text || filters.lexical {
+                let mut options = page.options();
+                options.max_scan = page.scan.max_scan.unwrap_or(usize::MAX);
+                options.cursor = cursor.clone();
                 app.indexed_search_bundles_filtered(
                     query,
                     bundles,
-                    &page.options(),
+                    &options,
                     &SqliteIndex::open(&home.join("content.sqlite"))?,
                     false,
                     &filters.value(),
                 )
             } else {
+                if cursor.is_some() {
+                    return Err(Error::new(
+                        "INVALID_ARGUMENT",
+                        "search cursors require --full-text or --lexical",
+                        2,
+                    ));
+                }
                 app.search_filtered(query, bundles, &page.options(), &filters.value())
             }
         }
@@ -1020,7 +1069,7 @@ fn run(cli: &Cli, control: &RequestControl) -> Result<Response> {
             &ReadOptions {
                 limit: 0,
                 budget: 0,
-                max_scan: page.max_scan,
+                max_scan: page.max_scan.unwrap_or(100_000),
                 cursor: None,
             },
             &SqliteIndex::open(&home.join("content.sqlite"))?,
@@ -1054,7 +1103,7 @@ fn run(cli: &Cli, control: &RequestControl) -> Result<Response> {
             &ReadOptions {
                 limit: 0,
                 budget: 0,
-                max_scan: page.max_scan,
+                max_scan: page.max_scan.unwrap_or(100_000),
                 cursor: None,
             },
             *max_resources,

@@ -55,7 +55,7 @@
 
 ### 参数组合
 
-`read --raw` 与 `--indexed` 互斥；`--generation` 必须与 `--indexed` 同用。`search --full-text` 必须指定 `--bundle`；`context --content` 必须同时指定 `--query` 和 `--bundle`。概览不接受 `--max-scan` 或搜索筛选条件；`--candidate-budget` 只用于两种索引查询。`--cursor` 仅用于 `browse` 和 `read`，关系查询和搜索没有续页。
+`read --raw` 与 `--indexed` 互斥；`--generation` 必须与 `--indexed` 同用。`search --full-text` 必须指定 `--bundle`；`context --content` 必须同时指定 `--query` 和 `--bundle`。概览不接受 `--max-scan` 或搜索筛选条件；`--candidate-budget` 只用于两种索引查询。`--cursor` 用于 `browse`、`read` 和索引搜索／查询上下文；实时元数据搜索与关系查询不接受游标。
 
 ## 全局选项
 
@@ -91,26 +91,30 @@
 | 命令 | `--limit` | `--budget-bytes` | `--max-scan` | `--cursor` | `--timeout-ms` |
 | --- | --- | --- | --- | --- | --- |
 | `context` 概览 | 20 | 24576 | — | — | 30000 |
-| `context --query` | 20 | 24576 | 100 | — | 30000 |
-| `browse` | 20 | 16384 | 100 | 可选 | 30000 |
+| `context --query` | 20 | 24576 | 索引全范围；实时 100000 | 索引模式可选 | 30000 |
+| `browse` | 20 | 16384 | 100000 | 可选 | 30000 |
 | `read` | — | 65536 | — | 可选 | 30000 |
-| `search` | 20 | 16384 | 100 | — | 30000 |
-| `neighbors` | 20 | 16384 | 100 | — | 30000 |
-| `validate` | — | — | 100 | — | 30000 |
-| `sync` | — | — | 100 | — | 30000 |
+| `search` | 20 | 16384 | 索引全范围；实时 100000 | 索引模式可选 | 30000 |
+| `neighbors` | 20 | 16384 | 100000 | — | 30000 |
+| `validate` | — | — | 100000 | — | 30000 |
+| `sync` | — | — | 100000 | — | 30000 |
 | `index verify` | — | — | 100 | — | 30000 |
 
 `--full-text`、`--content` 和 `--indexed` 沿用对应命令的预算与分页参数。全文检索的 `--max-scan` 限制评估的概念数量，`indexed_documents_scanned` 返回实际数量。单包索引总正文上限 64 MiB、文档数量上限 100000；索引单文件读取上限 2 MiB。`validate --max-resources N` 控制资源声明数量，默认 4096，允许 1–100000；声明字符串另有 2 MiB 总上限。
 
 取值范围：`--limit` 为 1–100，`--budget-bytes` 为 1–65536，`--max-scan` 为 1–100000，`--timeout-ms` 为 1–3600000 毫秒。
 
-原文预算计算返回文本的 UTF-8 字节数，条目预算计算序列化条目字节数；完整响应另外受 `--max-output-bytes` 限制。原文按 Unicode 字符边界分页，放不下下一个字符时返回 `BUDGET_TOO_SMALL`。浏览、元数据搜索及候选上下文跳过单张超过整个预算的卡片，附带路径和 `CARD_TOO_LARGE`，继续返回其他条目；浏览的剩余预算放不下下一张正常卡片时分页。概览预算不足时报告 `BUDGET_EXCEEDED`；概览的 `--limit` 计知识包数，超限报告 `BUNDLE_LIMIT`，不生成续页，需显式缩小 `--bundle` 范围。
+原文预算计算返回文本的 UTF-8 字节数，条目预算计算序列化条目字节数；完整响应另外受 `--max-output-bytes` 限制。原文按 Unicode 字符边界分页，放不下下一个字符时返回 `BUDGET_TOO_SMALL`。浏览、元数据搜索及元数据上下文跳过单张超过整个预算的卡片，附带路径和 `CARD_TOO_LARGE`，继续返回其他条目；浏览的剩余预算放不下下一张正常卡片时分页。概览预算不足时报告 `BUDGET_EXCEEDED`；概览的 `--limit` 计知识包数，超限报告 `BUNDLE_LIMIT`，不生成续页，需显式缩小 `--bundle` 范围。
 
 扫描预算在文件系统适配器内扣减：打开一个目录计一次，每次推进目录迭代器计一次，包括非 Markdown 文件与确认目录结束的那一步。文件系统的所有目录共用本次请求的预算，不会先列举整个目录再截断。Git 列举先读取有大小上限的 tree 输出，再按条目扣减扫描预算。`budget.scan_limit` 和 `budget.scanned_entries` 返回上限与实际计数。单文件读取上限为 2 MiB。
 
 目录清单按路径排序，分页 cursor 校验完整清单的修订。列举预算不足时，`browse` 返回已观测条目的部分结果、`SCAN_LIMIT` 和退出码 7，不生成 cursor；应提高 `--max-scan` 后重新浏览。带 cursor 的请求无法在预算内重建完整清单时返回 `SCAN_LIMIT` 错误，不使用不完整清单验证修订。
 
-有后续分页时，`page.has_more` 为 true，`page.next_cursor` 和 `next` 给出继续入口。将 cursor 原样传给相同知识包、目标和操作；遇到 `REVISION_CHANGED` 时重新开始，不拼接不同修订。正常目录和原文分页返回退出码 0；搜索没有续页，达到结果或扫描上限时应缩小范围或提高预算。
+有后续分页时，`page.has_more` 为 true，`page.next_cursor` 和 `next` 给出继续入口。将 cursor 原样传给相同知识包、目标和操作；遇到 `REVISION_CHANGED` 时重新开始，不拼接不同修订。正常目录和原文分页返回退出码 0；索引搜索仍有未返回匹配项时附带 `RESULT_LIMIT`、返回退出码 7。实时元数据搜索没有续页，需要缩小范围或调整预算。
+
+索引 `search` 和查询 `context` 支持 `--cursor`，绑定查询、策略、知识包、过滤条件、扫描上限和快照，并固定评估时间。续页允许修改 `--limit` 和 `--budget-bytes`。查询条件变化返回 `INVALID_CURSOR`，快照变化返回 `REVISION_CHANGED`。按 `page.has_more` 和 `page.next_cursor` 继续；单项装不下时增大字节预算或按提示读取。分页不能补全未完成的扫描，需要调整扫描范围重新查询。索引模式未指定 `--max-scan` 时覆盖选定索引范围，仍受超时和索引容量限制。
+
+索引搜索按排序连续选取结果，不跳过装不下的条目。单个结果超过整页预算时返回 `BUDGET_TOO_SMALL` 与部分结果状态，并提供读取原文的入口；增大字节预算后可以用同一游标重试。每页重新计算排序以校验快照，可能增加累计耗时。
 
 ## 关系导航与扩展检查
 
@@ -118,7 +122,7 @@
 
 `--direction outgoing` 只提取目标文档的直接引用，`incoming` 和 `both` 按索引文档顺序扫描全包；加载阶段读取有界完整快照并分类 Markdown，因此 `--max-scan` 不限制加载快照的总内存。替代链另在同一快照内按独立扫描上限诊断。相同两份文档间的不同引用保留为独立证据，不进行传递关系推导或关系去重。
 
-每个结果包含 `from`、`to`、方向、目标存在标识，以及证据文件哈希和正文 `location` 或元数据 `field`。缺失或非概念目标以 `NON_CONCEPT_TARGET`（替代字段使用 `INVALID_SUPERSESSION_TARGET`）诊断，不作为概念边返回；循环关系仍保留直接边。`--limit`、`--budget-bytes`、`--max-scan`、`--timeout-ms` 默认值与搜索一致；扫描预算计索引文档数，单文档正文链接与来源各最多 256 条。`relationship_check.complete` 描述关系及替代链检查是否完成，结果选择不足另报 `RESULT_LIMIT`；扫描或引用截断时不能把没有入链解释成全包没有引用。
+每个结果包含 `from`、`to`、方向、目标存在标识，以及证据文件哈希和正文 `location` 或元数据 `field`。缺失或非概念目标以 `NON_CONCEPT_TARGET`（替代字段使用 `INVALID_SUPERSESSION_TARGET`）诊断，不作为概念边返回；循环关系仍保留直接边。参数默认值见 [预算与分页](#预算与分页)；扫描预算计索引文档数，单文档正文链接与来源各最多 256 条。`relationship_check.complete` 描述关系及替代链检查是否完成，结果选择不足另报 `RESULT_LIMIT`；扫描或引用截断时不能把没有入链解释成全包没有引用。
 
 `superseded_by` 仅在 `status: deprecated` 时参与导航，原概念及来源引用保持不变。`neighbors` 为有效替代目标提供 `next`，缺失或非概念目标产生 `INVALID_SUPERSESSION_TARGET`；请求概念的替代链遇到循环产生 `SUPERSESSION_CYCLE`。替代链单独受 `--max-scan` 限制，覆盖见 `supersession_check`。图边来源扫描与整份索引分类计数分别披露在预算中。不会自动替换搜索结果或把旧证据当成新证据。
 
@@ -161,6 +165,20 @@ fetch 后根据主仓库 `.gitmodules` 和 gitlink 获取直接子模块对象�
 截止时间从请求执行开始计时，在检查点协作生效；操作系统中已阻塞的单次 I/O、数据库操作与序列化不能被强制中断。这个选项不能作为进程运行时间的硬上限。
 
 ## 搜索与生命周期
+
+### 自然语言词法检索
+
+对已同步知识包使用 `okf search "如何刷新令牌" --bundle book --lexical --format json`，或 `okf context --query "如何刷新令牌" --bundle book --lexical --format json`。`--lexical` 隐含正文索引模式；后者要求 `--query` 并返回较大上下文。没有索引时返回 `INDEX_MISSING`，不会隐式同步、访问模型或切换数据源。默认命令及 `--full-text` 仍保持严格子串匹配。
+
+词法模式按字母数字词、标识符分隔符和小写到大写边界拆分并转小写；连续中日韩字符采用重叠二元组，单字符串保留单字符。不是字典分词，不做词干、同义词或跨语言转换。查询最多 64 个去重词项；没有可检索字符或超出上限时返回参数错误。命中任一词项即可进入候选，以 BM25（k1=1.2、b=0.75）排序；元数据词频及长度权重为 3，正文为 1，同分按引用排序。
+
+响应标记 `retrieval_strategy: bm25-v1`、`query_terms` 和 `ranking_scope: scanned_filtered_concepts`；每项增加 `matched_terms`，`score` 为非负数。文档频率与平均长度仅取本次实际扫描且满足筛选的概念，多个包使用同一统计集合；分数会随范围、筛选及预算变化，不代表回答置信度，也不能跨请求直接比较。非概念 Markdown 仍不参与概念搜索。
+
+沿用共享扫描、返回条数、字节和时间预算以及原文哈希、字节位置、generation；扫描不足仍报告 `SCAN_LIMIT` 与未知总数。`--candidate-budget` 使用要求全部词匹配的旧派生索引，因此不能与 `--lexical` 合用。扩大召回后须依据返回原文判断是否支持用户问题，片段不足时继续读取，不能把部分词命中解释为事实已被证明。
+
+关键词零命中时可在预算内改用词法正文检索，再参考包目录和概念摘要改写短查询，或通过 `browse`、`read`、`neighbors` 继续导航。每次尝试保留策略与覆盖信息；词法检索仍无法解决没有共同词项的同义表达。
+
+### 严格匹配与公共筛选
 
 实时元数据检索的精确查询 `*`（命令行需引号，如 `search '*' --bundle book`）列出所选范围内符合筛选条件的元数据卡片，不要求文本词匹配。它仍受扫描、结果数量、披露与时间预算限制；不是正文搜索，也不支持 `foo*` 等通配表达式。索引全文模式不采用此特殊含义。清单截断时仍须保留覆盖限制，不能据此断言正文没有信息。
 

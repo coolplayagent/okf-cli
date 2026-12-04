@@ -72,6 +72,187 @@ fn value(output: &Output) -> Value {
 }
 
 #[test]
+fn lexical_retrieval_finds_natural_questions_and_preserves_evidence() {
+    let f = Fixture::new();
+    let raw = "---\ntype: Playbook\ntitle: Token refresh\n---\n# Recovery\n刷新令牌失败时检查客户端凭据。\nCall refreshToken after credentials expire.\n";
+    fs::write(f.work.path().join("knowledge/services/token.md"), raw).unwrap();
+    f.bind();
+    assert_eq!(f.run(&["sync", "book"]).status.code(), Some(0));
+    let strict = value(&f.run(&["search", "如何刷新令牌", "--bundle", "book", "--full-text"]));
+    assert!(strict["data"]["items"].as_array().unwrap().is_empty());
+    for query in [
+        "如何刷新令牌",
+        "how can I refresh expired credentials",
+        "refresh_token",
+    ] {
+        let output = f.run(&["search", query, "--bundle", "book", "--lexical"]);
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        let response = value(&output);
+        assert_eq!(response["data"]["retrieval_strategy"], "bm25-v1");
+        let item = &response["data"]["items"][0];
+        assert_eq!(item["ref"], "@book/services/token", "{response}");
+        assert!(item["score"].as_f64().unwrap() > 0.0);
+        let start = item["snippet"]["byte_start"].as_u64().unwrap() as usize;
+        let end = item["snippet"]["byte_end"].as_u64().unwrap() as usize;
+        assert_eq!(item["snippet"]["text"], &raw[start..end]);
+        let read = value(&f.run(&[
+            "read",
+            "@book/services/token",
+            "--indexed",
+            "--generation",
+            item["generation"].as_str().unwrap(),
+        ]));
+        assert_eq!(
+            read["data"]["document"]["content_sha256"],
+            item["content_sha256"]
+        );
+        assert_eq!(read["data"]["document"]["text"], raw);
+    }
+    fs::rename(
+        f.work.path().join("knowledge"),
+        f.work.path().join("offline"),
+    )
+    .unwrap();
+    let response = value(&f.run(&[
+        "context",
+        "--query",
+        "如何刷新令牌",
+        "--bundle",
+        "book",
+        "--lexical",
+    ]));
+    assert_eq!(response["status"], "ok");
+    assert_eq!(response["data"]["items"][0]["ref"], "@book/services/token");
+    let missing = value(&f.run(&[
+        "search",
+        "quantum entanglement",
+        "--bundle",
+        "book",
+        "--lexical",
+    ]));
+    assert!(missing["data"]["items"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn lexical_retrieval_respects_filters_budgets_and_reports_missing_index() {
+    let f = Fixture::new();
+    f.bind();
+    let missing = f.run(&["search", "payment", "--bundle", "book", "--lexical"]);
+    assert_eq!(missing.status.code(), Some(3));
+    assert_eq!(value(&missing)["data"]["error"]["code"], "INDEX_MISSING");
+    assert_eq!(f.run(&["sync", "book"]).status.code(), Some(0));
+    let filtered = value(&f.run(&[
+        "search",
+        "payment",
+        "--bundle",
+        "book",
+        "--lexical",
+        "--type",
+        "Metric",
+    ]));
+    assert!(filtered["data"]["items"].as_array().unwrap().is_empty());
+    let partial = f.run(&[
+        "search",
+        "payment",
+        "--bundle",
+        "book",
+        "--lexical",
+        "--max-scan",
+        "1",
+    ]);
+    assert_eq!(partial.status.code(), Some(7));
+    let partial = value(&partial);
+    assert!(partial["page"]["total"].is_null());
+    assert_eq!(partial["budget"]["indexed_documents_scanned"], 1);
+    assert!(partial["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|d| d["code"] == "SCAN_LIMIT"));
+    assert_eq!(
+        f.run(&[
+            "search",
+            "payment",
+            "--bundle",
+            "book",
+            "--lexical",
+            "--candidate-budget",
+            "100"
+        ])
+        .status
+        .code(),
+        Some(2)
+    );
+    assert_eq!(
+        f.run(&["context", "--bundle", "book", "--lexical"])
+            .status
+            .code(),
+        Some(2)
+    );
+    assert_eq!(
+        f.run(&["search", "?!", "--bundle", "book", "--lexical"])
+            .status
+            .code(),
+        Some(2)
+    );
+}
+
+#[test]
+fn lexical_retrieval_combines_bundles_deterministically() {
+    let f = Fixture::new();
+    f.bind();
+    assert_eq!(
+        f.run(&["bundle", "add", "second", "--path", "knowledge"])
+            .status
+            .code(),
+        Some(0)
+    );
+    for name in ["book", "second"] {
+        assert_eq!(f.run(&["sync", name]).status.code(), Some(0));
+    }
+    let first = value(&f.run(&[
+        "search",
+        "payment handling",
+        "--lexical",
+        "--bundle",
+        "book",
+        "--bundle",
+        "second",
+    ]));
+    let second = value(&f.run(&[
+        "search",
+        "payment handling",
+        "--lexical",
+        "--bundle",
+        "second",
+        "--bundle",
+        "book",
+    ]));
+    assert_eq!(first["data"]["items"], second["data"]["items"]);
+    assert_eq!(first["data"]["items"].as_array().unwrap().len(), 2);
+    assert_eq!(first["data"]["items"][0]["ref"], "@book/services/billing");
+    assert_eq!(first["data"]["items"][1]["ref"], "@second/services/billing");
+    let limited = f.run(&[
+        "search",
+        "payment",
+        "--lexical",
+        "--bundle",
+        "book",
+        "--bundle",
+        "second",
+        "--max-scan",
+        "1",
+    ]);
+    assert_eq!(limited.status.code(), Some(7));
+    assert_eq!(value(&limited)["budget"]["indexed_documents_scanned"], 1);
+}
+
+#[test]
 fn log_code_examples_validate_and_sync_without_false_date_errors() {
     for path in ["log.md", "services/log.md"] {
         let f = Fixture::new();

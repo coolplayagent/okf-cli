@@ -201,7 +201,7 @@ python scripts/evaluate_budget_strategies.py target/release/okf target/verificat
 
 质量门槛：正文预算 10、候选行预算 256 时找齐末尾和中文长词证据；正文预算 3、候选行预算 24 时密集查询保留三个独立来源；充足预算下所有字面任务找齐预期证据；额度回收案例在正文预算 2 下找到大包的两份证据。自然语言、短词和其他紧预算案例记录退化，不伪装为全召回保证。CI 通过 `check_delivery.py` 运行并保存 `budget-strategies.json`，没有机器相关的耗时门槛。
 
-默认仍保留路径扫描：短词回退、单向额度回收和字面匹配的局限尚不足以支持无条件启用候选策略。预算分配、计量及覆盖规则见 [候选检索](cli-contract.md#候选检索)。稀有三元组排序、词法排序和查询改写留作独立实验。
+默认仍保留路径扫描：短词回退、单向额度回收和字面匹配的局限尚不足以支持无条件启用候选策略。预算分配、计量及覆盖规则见 [候选检索](cli-contract.md#候选检索)。稀有三元组排序仍属于候选策略实验；已实现的词法排序与查询改写恢复使用独立协议验证。
 
 ### 生产候选检索对照
 
@@ -223,6 +223,22 @@ python scripts/evaluate_consumption.py target/release/okf target/verification/co
 12 个固定任务覆盖发现目录后读取、元数据候选后读取、正文证据、冲突来源、过期与审核筛选、离线片段、目录预算、部分零命中、完整零命中、缺失索引隔离以及旧 generation 拒绝。每项保存命令参数、退出码、完整响应、引用、调用数与披露量，便于复现。所有返回证据核对原文哈希与片段字节。
 
 该协议不调用模型：`answer_correctness` 与 `unsupported_claim_rate` 明确为 null。任务通过只表示 CLI 证据与覆盖条件满足；自然语言答案质量的任务准备、运行约束和评分方法见 [Agent 消费评测协议](#agent-cli-消费评测协议)。
+
+### 词法检索工作流验收
+
+原有检索集也纳入词法回归：评测脚本追加 `--dataset fixtures/evaluation/tasks.json --require-no-regression`，逐题检查召回和无匹配负例不劣于严格全文基线，报告为 `target/verification/lexical-existing.json`。这包含 Unicode 小写展开、代码标识符和多来源证据，避免仅优化新增样例。
+
+词法召回对照：`python scripts/evaluate_lexical.py target/release/okf.exe target/verification/lexical.json`（Unix 去掉 `.exe`）。在相同离线快照、扫描及输出预算下比较严格全文匹配与 BM25，记录 Recall@5、MRR@5、无匹配负例比例、延迟、完整命令响应、二进制哈希，并校验原文片段和 generation。默认语料为人工编写的中英文问题、标识符变体及负例，仅用于回归，不代表真实用户或模型答案质量。`--dataset PATH` 可导入相同 JSON 结构的真实问题标注集；自定义数据集只报告指标，不套用合成语料的通过阈值。默认回归已接入交付检查。
+
+词法检索的同步与离线工作流可单独运行：
+
+```sh
+python scripts/check_lexical_workflow.py target/release/okf
+```
+
+该验收使用 257 篇概念文档，通过 32 次真实 CLI 调用检查缺失索引、显式小扫描预算遗漏末尾证据、默认完整范围命中、目录限制、中文自然语言、无类型文档排除、输出预算、源文件更新、显式同步、旧 generation 拒绝和离线读取。另验证宿主允许将未命中的 `refreshtoken` 改写为能够命中的 `refreshToken`，不会因小写化去重而拦截驼峰拆词。分页检查覆盖 256 条匹配无重复无遗漏、极小预算后恢复、查询变化拒绝、同步后旧游标失效，以及严格全文和词法 context 续页。返回片段与原文字节、哈希及快照版本逐一核对。已接入 `check_delivery.py`，完整响应保存在 `target/verification/lexical-workflow.json`。
+
+`check_agent_budgets.py` 使用 12 次真实 CLI 调用验证缺失索引恢复、五次有结果查询、三次空查询后继续第四次查询，以及完整披露字节核算。宿主集成测试另外验证超大响应未披露后允许重试，订阅响应可超过输出 token 提示但不能超过实际总预算。历史决策可用 `replay_agent_budgets.py PLAN OUTPUT --policy functionality-first-v1` 回放；不调用模型，也不证明后续回答质量。
 
 ## Agent CLI 消费评测协议
 

@@ -10,6 +10,7 @@ pub use compatibility::{
     classify, excluded_path, has_frontmatter, items, not_concept, path_fields, present,
     resolve_path_field, BundleMetadata,
 };
+pub mod lexical;
 pub mod markdown;
 mod metadata;
 pub mod sections;
@@ -237,6 +238,11 @@ pub struct Card {
 impl Card {
     /// Search only declared retrieval fields, never JSON keys or derived state.
     pub fn search_text(&self) -> String {
+        self.search_fields_text().to_lowercase()
+    }
+
+    /// Original retrieval field values, preserving identifier case for tokenization.
+    pub fn search_fields_text(&self) -> String {
         let mut fields = vec![
             self.id.as_str(),
             self.title.as_str(),
@@ -244,7 +250,7 @@ impl Card {
             self.kind.as_str(),
         ];
         fields.extend(self.tags.iter().map(String::as_str));
-        fields.join("\n").to_lowercase()
+        fields.join("\n")
     }
 }
 

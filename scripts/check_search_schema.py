@@ -171,7 +171,7 @@ class IndexedSearchSchemaChecks(unittest.TestCase):
 
     def test_single_multi_bundle_candidate_and_empty_results_are_valid(self):
         for response in self.responses():
-            for variant in ('single', 'multi', 'candidate', 'empty'):
+            for variant in ('single', 'multi', 'candidate', 'lexical', 'empty'):
                 with self.subTest(command=response['command'], status=response['status'], variant=variant):
                     result = deepcopy(response)
                     if variant == 'multi':
@@ -184,6 +184,9 @@ class IndexedSearchSchemaChecks(unittest.TestCase):
                     elif variant == 'candidate':
                         result['data']['retrieval_strategy'] = 'candidates-v1'
                         result['budget'] = {'candidate_rows_limit': 100, 'candidate_rows_read': 1}
+                    elif variant == 'lexical':
+                        result['data'].update(retrieval_strategy='bm25-v1', query_terms=['hello'], ranking_scope='scanned_filtered_concepts')
+                        result['data']['items'][0].update(score=1.5, matched_terms=['hello'])
                     elif variant == 'empty':
                         result['data']['items'] = []
                         result['data'].pop('generation')

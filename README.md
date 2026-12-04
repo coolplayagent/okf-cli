@@ -31,6 +31,15 @@ okf search "认证" --bundle handbook --format json
 okf read '@handbook/services/auth' --format json
 ```
 
+需要按正文检索自然语言问题时，先同步，再使用词法相关性排序：
+
+```sh
+okf sync handbook
+okf search "如何处理认证失败" --bundle handbook --lexical --format json
+```
+
+`--lexical` 支持部分词项匹配，不是语义搜索；应根据返回原文判断是否足以回答，片段不足时继续读取。默认元数据查询和严格全文查询仍要求全部查询词匹配。索引查询默认覆盖选定索引范围，受超时和容量限制；结果未返回完时按 `page.next_cursor` 续页，详见 [预算与分页](docs/cli-contract.md#预算与分页)。
+
 检查知识包格式：
 
 ```sh

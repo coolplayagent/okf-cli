@@ -98,7 +98,7 @@
       "required": ["generation", "score", "selection_reason", "snippet"],
       "properties": {
         "generation": {"type": "string", "minLength": 1},
-        "score": {"type": "integer", "minimum": 0},
+        "score": {"type": "number", "minimum": 0},
         "selection_reason": {"type": "string", "minLength": 1},
         "snippet": {
           "type": "object",
@@ -144,9 +144,24 @@
     },
     "data": {
       "type": "object",
+      "allOf": [{
+        "if": {"required": ["retrieval_strategy"], "properties": {"retrieval_strategy": {"const": "bm25-v1"}}},
+        "then": {
+          "required": ["query_terms", "ranking_scope"],
+          "properties": {
+            "mode": {"const": "full_text"},
+            "query_terms": {"type": "array", "minItems": 1, "maxItems": 64, "uniqueItems": true, "items": {"type": "string", "minLength": 1}},
+            "ranking_scope": {"const": "scanned_filtered_concepts"},
+            "items": {"items": {"required": ["matched_terms"], "properties": {
+              "matched_terms": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string", "minLength": 1}}
+            }}}
+          }
+        },
+        "else": {"properties": {"items": {"items": {"properties": {"score": {"type": "integer"}}}}}}
+      }],
       "properties": {
         "directory": {"type": "string", "minLength": 1},
-        "retrieval_strategy": {"const": "candidates-v1"},
+        "retrieval_strategy": {"enum": ["candidates-v1", "bm25-v1"]},
         "evaluated_at": {
           "type": "string",
           "format": "date-time"
