@@ -28,7 +28,7 @@ cargo install --locked --path apps/okf-cli
 
 ## 下载与安装
 
-当前 workspace 包版本为 `v0.4.0`；该版本发行说明见 [变更记录](../CHANGELOG.md#040--2026-12-02)。该版本包含 OKF v0.3 兼容改动，正文数据库升为 v2，候选派生数据升为版本 3；发行包能力以对应发行说明为准。不承诺任意版本间数据库兼容；升级前请备份运行目录。正式发布状态以 GitHub Releases 为准。
+当前 workspace 包版本为 `v0.5.0`；该版本发行说明见 [变更记录](../CHANGELOG.md#050--2026-12-04)。本版增加词法检索、快照分页和预算恢复，正文数据库继续使用 v2，候选派生数据继续使用版本 3；发行包能力以对应发行说明为准。不承诺任意版本间数据库兼容；升级前请备份运行目录。正式发布状态以 GitHub Releases 为准。
 
 发行目标为 Windows x86_64 MSVC、Linux x86_64 GNU 和 macOS ARM64。Linux 要求 glibc 2.35 或更新版本；Windows 需要 VC/UCRT 运行库；macOS deployment target 为 14.0。实际验收环境为 Windows Server 2022、Ubuntu 22.04 和 macOS 15，最低系统版本尚未实机验证。
 
@@ -41,6 +41,14 @@ cargo install --locked --path apps/okf-cli
 先核对压缩包 SHA-256，再解压。Linux 可使用 `sha256sum -c FILE.zip.sha256`，macOS 可使用 `shasum -a 256 -c FILE.zip.sha256`。Windows 使用 `Get-FileHash FILE.zip -Algorithm SHA256`，与校验文件首列比较。将 `okf` 或 `okf.exe` 放入 PATH 中的目录；Unix 解压后必要时执行 `chmod +x okf`。
 
 执行 `okf --version` 与 `okf build-info --format json` 核对版本和平台。`manifest.json` 记录版本、构建提交、源码是否有未提交修改、tag 和每个打包文件的哈希。构建时没有 Git 时来源字段为 null；正式 tag 包要求来源已知、源码干净且提交匹配。
+
+## 0.5.0：词法检索与分页升级
+
+从 0.4.0 升级不改变数据库格式，已有完整索引可直接用于 `--lexical` 及索引查询分页；知识文件变化后仍需显式 `sync`。新建或尚未同步的知识包需先同步，升级不会自动刷新绑定或索引。
+
+索引查询未设置 `--max-scan` 时覆盖选定索引范围；实时扫描、同步与校验的默认扫描上限提高到 100000，可能增加耗时。结果分页需保持查询、筛选和扫描条件，索引更新后重新查询；具体规则见 [预算与分页](cli-contract.md#预算与分页)。消费 Skill 随二进制更新，升级方式见 [Skill 更名与升级](#skill-更名与升级)。
+
+从 0.3.0 或更早版本升级时，仍需执行下述 v0.3 规范兼容迁移。
 
 ## 0.4.0：v0.3 规范兼容升级
 
