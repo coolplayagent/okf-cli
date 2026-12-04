@@ -137,6 +137,47 @@ class HostChecks(unittest.TestCase):
         with self.assertRaises(ValueError):
             agent.validate_config({})
 
+    def test_archive_requires_frozen_corpus_before_writing_output(self):
+        import zipfile
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            plan = root / 'plan'
+            project = plan / 'project'
+            source = project / 'sources/book/note.md'
+            source.parent.mkdir(parents=True)
+            raw = b'---\ntype: Note\n---\nevidence\n'
+            source.write_bytes(raw)
+            agent.write(plan / 'prepared/tasks.json', {
+                'tasks': [], 'environments': {'single': {'cwd': str(project)}}})
+            agent.write(plan / 'prepared/grading.json', {
+                'source_hashes': {'single': {'@book/note': agent.sha(source)}}})
+            agent.write(plan / 'prepared/manifest.json', {})
+            agent.write(plan / 'manifest.json', {'files': {
+                f'prepared/{name}.json': agent.sha(plan / f'prepared/{name}.json')
+                for name in ('tasks', 'grading', 'manifest')}})
+            complete = root / 'complete.zip'
+            agent.archive(argparse.Namespace(plan=plan, output=complete))
+            with zipfile.ZipFile(complete) as archive:
+                name = 'corpora/single/book/note.md'
+                self.assertEqual(archive.read(name), raw)
+                self.assertEqual(json.loads(archive.read('SHA256SUMS.json'))[name], agent.sha(source))
+            source.rename(root / 'saved-note.md')
+            output = root / 'audit.zip'
+            with self.assertRaisesRegex(ValueError, 'source inventory'):
+                agent.archive(argparse.Namespace(plan=plan, output=output))
+            self.assertFalse(output.exists())
+            (root / 'saved-note.md').rename(source)
+            source.write_bytes(raw + b'changed')
+            with self.assertRaisesRegex(ValueError, 'source changed'):
+                agent.archive(argparse.Namespace(plan=plan, output=output))
+            self.assertFalse(output.exists())
+            source.write_bytes(raw)
+            extra = source.with_name('extra.md')
+            extra.write_bytes(raw)
+            with self.assertRaisesRegex(ValueError, 'source changed'):
+                agent.archive(argparse.Namespace(plan=plan, output=output))
+            self.assertFalse(output.exists())
+
     def test_reject_nonfinite_budgets(self):
         for value in (float('nan'), float('inf'), -1, 0, True):
             with self.assertRaises(ValueError):
@@ -367,6 +408,16 @@ def integration(binary):
             import hashlib
             assert all(hashlib.sha256(archive.read(name)).hexdigest() == digest for name, digest in checksums.items())
             assert not any('content.sqlite' in name for name in archive.namelist())
+        source = Path(environment['cwd']) / 'sources/book/auth.md'
+        saved = root / 'saved-auth.md'
+        source.rename(saved)
+        incomplete_archive = root / 'missing-source.zip'
+        try:
+            with unittest.TestCase().assertRaisesRegex(ValueError, 'source inventory'):
+                agent.archive(argparse.Namespace(plan=directory, output=incomplete_archive))
+            assert not incomplete_archive.exists()
+        finally:
+            saved.rename(source)
         protocol['limits']['disclosed_bytes'] = 65536
         agent.write(root / 'protocol.json', protocol)
         # Fake output is 20 tokens: subscription output hints must not reject it.
