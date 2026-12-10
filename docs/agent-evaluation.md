@@ -220,7 +220,7 @@ python scripts/agent_evaluation.py archive target/verification/agent-v2-001 targ
 python scripts/check_agent_evaluation.py target/release/okf
 ```
 
-归档包含配置、任务、语料、Skill、运行轨迹、根目录中的评分/报告 JSON、复核脚本和 SHA-256 清单，不包含运行缓存。本地输出统一放在 `target/verification/`，使用后清理，不提交到 Git，也不保存在文档目录。需要发布评测结论时，将报告和归档作为 Release 附件或 CI artifact 提供，并注明入口与保留期限。打包命令不自动上传。
+归档包含配置、任务、语料、Skill、运行轨迹、根目录中的评分/报告 JSON、复核脚本和 SHA-256 清单，不包含运行缓存。写出 ZIP 前核对冻结语料清单和内容哈希；语料缺失、增加或内容变化时拒绝生成归档。本地输出统一放在 `target/verification/`，使用后清理，不提交到 Git，也不保存在文档目录。需要发布评测结论时，将报告和归档作为 Release 附件或 CI artifact 提供，并注明入口与保留期限。打包命令不自动上传。
 
 离线检查使用明确标注的模拟适配器和真实 CLI，验证策略限制、盲测输入、原文校验、预算扣减、拒绝重复运行、空答案评分及配对统计，默认交付脚本会运行。它不调用模型，也不产生模型质量结论。正式评测完成后，应根据失败案例决定后续改动；即使策略没有提升，只要实验有效，也应如实发布结果。
 

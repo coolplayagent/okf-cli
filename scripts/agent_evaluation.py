@@ -727,11 +727,16 @@ def archive(args):
     grading = read(directory / 'prepared/grading.json')
     for corpus, environment in packet['environments'].items():
         root = Path(environment['cwd']) / 'sources'
+        archived_refs = set()
         for p in root.rglob('*.md'):
             bundle, relative = p.relative_to(root).as_posix().split('/', 1)
-            if sha(p) != grading['source_hashes'][corpus].get(f'@{bundle}/{relative.removesuffix(".md")}'):
+            reference = f'@{bundle}/{relative.removesuffix(".md")}'
+            if sha(p) != grading['source_hashes'][corpus].get(reference):
                 raise ValueError('source changed since preparation')
             files[f'corpora/{corpus}/{p.relative_to(root).as_posix()}'] = p.read_bytes()
+            archived_refs.add(reference)
+        if archived_refs != set(grading['source_hashes'][corpus]):
+            raise ValueError('source inventory changed since preparation')
     for name in HARNESS_FILES:
         snapshot = directory / 'harness' / name
         files['scripts/' + name] = snapshot.read_bytes() if snapshot.exists() else (ROOT / 'scripts' / name).read_bytes()
