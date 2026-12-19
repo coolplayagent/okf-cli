@@ -3053,6 +3053,53 @@ fn indexed_cursor_rejects_new_generation_and_sync_removes_deleted_documents() {
 }
 
 #[test]
+fn indexed_search_cursor_counts_only_matches_not_yet_returned() {
+    let f = Fixture::new();
+    f.bind();
+    for path in [
+        "knowledge/services/auth.md",
+        "knowledge/services/billing.md",
+    ] {
+        fs::write(
+            f.work.path().join(path),
+            "---\ntype: Service\n---\nneedle\n",
+        )
+        .unwrap();
+    }
+    assert_eq!(f.run(&["sync", "book"]).status.code(), Some(0));
+
+    let first = f.run(&[
+        "search",
+        "needle",
+        "--bundle",
+        "book",
+        "--full-text",
+        "--limit",
+        "1",
+    ]);
+    assert_eq!(first.status.code(), Some(7));
+    let first = value(&first);
+    assert_eq!(first["data"]["coverage_gaps"]["unselected_matches"], 1);
+    let cursor = first["page"]["next_cursor"].as_str().unwrap();
+
+    let next = f.run(&[
+        "search",
+        "needle",
+        "--bundle",
+        "book",
+        "--full-text",
+        "--limit",
+        "1",
+        "--cursor",
+        cursor,
+    ]);
+    assert_eq!(next.status.code(), Some(0));
+    let next = value(&next);
+    assert_eq!(next["page"]["has_more"], false);
+    assert_eq!(next["data"]["coverage_gaps"]["unselected_matches"], 0);
+}
+
+#[test]
 fn git_cli_refresh_keeps_old_pages_until_explicit_refresh_and_failed_refresh_preserves_binding() {
     let f = Fixture::new();
     let git = |args: &[&str]| {
