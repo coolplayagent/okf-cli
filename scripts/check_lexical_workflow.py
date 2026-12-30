@@ -76,10 +76,12 @@ with tempfile.TemporaryDirectory(prefix='okf-lexical-workflow-') as temporary:
     limited = search('refresh_token', '--max-scan', '1000', '--budget-bytes', '1', code=7)
     assert not limited['data']['items']
     assert 'RESULT_LIMIT' in {d['code'] for d in limited['diagnostics']}
-    resumed = search('refresh_token', '--max-scan', '1000', '--cursor', limited['page']['next_cursor'])
+    retry = next(n for n in limited['next'] if n.get('cursor') == limited['page']['next_cursor'])
+    resumed = search('refresh_token', '--max-scan', str(retry['max_scan']), '--cursor', retry['cursor'])
     assert resumed['data']['items'][0]['ref'] == item['ref']
     # All ranked matches remain reachable, with no duplicate or missing references.
     first = search('invoice', '--limit', '100', '--budget-bytes', '65536', code=7)
+    assert 'max_scan' not in next(n for n in first['next'] if n.get('cursor') == first['page']['next_cursor'])
     page = first
     references = []
     while True:
@@ -92,14 +94,15 @@ with tempfile.TemporaryDirectory(prefix='okf-lexical-workflow-') as temporary:
     assert len(references) == len(set(references)) == 256
     assert page['page']['total'] == 256
     search('different', '--cursor', first['page']['next_cursor'], code=2)
-    context_page = run('context', '--query', 'invoice', '--bundle', 'book', '--lexical', '--limit', '1', code=7)
-    context_next = run('context', '--query', 'invoice', '--bundle', 'book', '--lexical', '--limit', '1',
-                       '--cursor', context_page['page']['next_cursor'], code=7)
-    assert context_next['data']['items'][0]['ref'] != context_page['data']['items'][0]['ref']
-    strict_page = run('search', 'invoice', '--bundle', 'book', '--full-text', '--limit', '1', code=7)
-    strict_next = run('search', 'invoice', '--bundle', 'book', '--full-text', '--limit', '1',
-                      '--cursor', strict_page['page']['next_cursor'], code=7)
-    assert strict_next['data']['items'][0]['ref'] != strict_page['data']['items'][0]['ref']
+    # Continuing ranked results and restarting an incomplete scan need different budgets.
+    for query_args in [('context', '--query', 'invoice', '--lexical'), ('search', 'invoice', '--full-text')]:
+        args = (*query_args, '--bundle', 'book', '--limit', '1')
+        page = run(*args, '--max-scan', '100', code=7)
+        continuation = next(n for n in page['next'] if n.get('cursor') == page['page']['next_cursor'])
+        restart = next(n for n in page['next'] if n.get('restart'))
+        assert restart['max_scan'] > continuation['max_scan']
+        following = run(*args, '--max-scan', str(continuation['max_scan']), '--cursor', continuation['cursor'], code=7)
+        assert following['data']['items'][0]['ref'] != page['data']['items'][0]['ref']
     old = run('read', item['ref'], '--indexed', '--generation', generation)
     assert old['data']['document']['text'] == raw
     updated = raw + 'New recovery marker: replacementmarker.\n'

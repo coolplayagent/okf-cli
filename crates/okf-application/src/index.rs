@@ -908,8 +908,12 @@ impl App<'_> {
             })?;
             response.page["has_more"] = json!(true);
             response.page["next_cursor"] = json!(token);
-            response.next.push(json!({"operation":if context {"context"} else {"search"},"query":query,"bundles":selected,"cursor":token,
-                "lexical":filter.lexical,"full_text":!context,"content":context,"filters":filter}));
+            let mut continuation = json!({"operation":if context {"context"} else {"search"},"query":query,"bundles":selected,"cursor":token,
+                "lexical":filter.lexical,"full_text":!context,"content":context,"filters":filter});
+            if options.max_scan != usize::MAX {
+                continuation["max_scan"] = json!(options.max_scan);
+            }
+            response.next.push(continuation);
             response.partial(
                 "RESULT_LIMIT",
                 "more ranked matches are available; continue with the returned cursor",
