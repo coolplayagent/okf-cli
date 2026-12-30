@@ -928,7 +928,7 @@ impl App<'_> {
         if filter.topic_strategy.is_some() {
             response.data["coverage_complete"] = json!(complete);
         }
-        response.data["coverage_gaps"] = json!({"unselected_matches":total-response.data["items"].as_array().unwrap().len(),"live_files_checked":false});
+        response.data["coverage_gaps"] = json!({"unselected_matches":total.saturating_sub(next_offset),"live_files_checked":false});
         response.budget = json!({"content_bytes_limit":options.budget,"content_bytes_used":used,"scan_limit":scan_limit,"indexed_documents_scanned":scanned});
         if filter.lexical {
             response.data["retrieval_strategy"] = json!("bm25-v1");
